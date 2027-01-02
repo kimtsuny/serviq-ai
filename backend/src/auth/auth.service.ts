@@ -4,11 +4,19 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  UnauthorizedException,
 } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { SqlQueryError } from '@prisma/orm-family-sql/errors';
 import argon2 from 'argon2';
 import { PrismaService } from '../prisma/prisma.service.js';
+import type { LoginDto } from './dto/login.dto.js';
 import type { RegisterDto } from './dto/register.dto.js';
+import type { JwtPayload, UserRole } from './types/jwt-payload.js';
+
+export type { JwtPayload } from './types/jwt-payload.js';
+
+export const ACCESS_TOKEN_EXPIRES_IN_SECONDS = 900;
 
 export interface RegisterResponse {
   message: string;
@@ -22,19 +30,89 @@ export interface RegisterResponse {
       id: string;
       name: string | null;
       email: string;
-      role: 'OWNER' | 'ADMIN' | 'AGENT';
+      role: UserRole;
+    };
+  };
+}
+
+export interface LoginResponse {
+  message: string;
+  data: {
+    accessToken: string;
+    tokenType: 'Bearer';
+    expiresIn: number;
+    user: {
+      id: string;
+      name: string | null;
+      email: string;
+      role: UserRole;
+      organizationId: string;
     };
   };
 }
 
 const SLUG_UNIQUE_CONSTRAINT = 'Organization_slug_key';
 const EMAIL_UNIQUE_CONSTRAINT = 'User_email_key';
+const INVALID_CREDENTIALS_MESSAGE = 'Invalid email or password';
 
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jwtService: JwtService,
+  ) {}
+
+  async login(dto: LoginDto): Promise<LoginResponse> {
+    const user = await this.prisma.orm.public.User.select(
+      'id',
+      'email',
+      'name',
+      'passwordHash',
+      'role',
+      'organizationId',
+    )
+      .where({ email: dto.email })
+      .first();
+
+    if (!user) {
+      throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
+    }
+
+    const isPasswordValid = await argon2.verify(
+      user.passwordHash,
+      dto.password,
+    );
+
+    if (!isPasswordValid) {
+      throw new UnauthorizedException(INVALID_CREDENTIALS_MESSAGE);
+    }
+
+    const payload: JwtPayload = {
+      sub: user.id,
+      organizationId: user.organizationId,
+      role: user.role,
+    };
+
+    const accessToken = await this.jwtService.signAsync(payload);
+
+    return {
+      message: 'Login successful',
+      data: {
+        accessToken,
+        tokenType: 'Bearer',
+        expiresIn: ACCESS_TOKEN_EXPIRES_IN_SECONDS,
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          organizationId: user.organizationId,
+        },
+      },
+    };
+  }
 
   async register(dto: RegisterDto): Promise<RegisterResponse> {
     const existingOrganization = await this.prisma.orm.public.Organization.select(

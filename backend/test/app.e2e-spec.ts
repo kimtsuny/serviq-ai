@@ -6,8 +6,13 @@ import { AppModule } from './../src/app.module.js';
 
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
+  const originalJwtSecret = process.env['JWT_SECRET'];
 
   beforeEach(async () => {
+    if (!process.env['JWT_SECRET']?.trim()) {
+      process.env['JWT_SECRET'] = 'e2e-test-secret-key-not-for-production';
+    }
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -25,5 +30,11 @@ describe('AppController (e2e)', () => {
 
   afterEach(async () => {
     await app.close();
+
+    if (originalJwtSecret === undefined) {
+      delete process.env['JWT_SECRET'];
+    } else {
+      process.env['JWT_SECRET'] = originalJwtSecret;
+    }
   });
 });
